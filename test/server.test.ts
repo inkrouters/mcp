@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Enclave } from '../src/enclave.ts';
 import { createServer } from '../src/server.ts';
 
-const MODEL = 'Qwen/Qwen3.8-27B-abliterated';
-const model = { id: MODEL, name: 'Qwen3.8 27B', description: 'Small.', context: 262144, maxOutput: 65536, input: 40, output: 1350, fee: 3000, vision: false, slug: 'x' };
+const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated';
+const model = { id: MODEL, name: 'DeepSeek V4.1 Flash 1214', description: 'Small.', context: 262144, maxOutput: 65536, input: 40, output: 1350, fee: 3000, vision: false, slug: 'x' };
 const receipt = {
   id: '0x01', completionId: 'chatcmpl-1', user: '0xme', model: MODEL, inputTokens: 1, outputTokens: 2, amount: '5740', signer: '0xs',
   requestHash: '0xa', responseHash: '0xb', status: 'settled', tx: '0xdd', txUrl: 'https://explorer.example/tx/0xdd', created: 1766700000000,
@@ -53,7 +53,7 @@ describe('tools', () => {
     const { call, calls } = await connect({ apiKey: null });
     const { data } = await call('list_models');
     expect(data).toEqual({ default_model: MODEL, models: [{
-      id: MODEL, name: 'Qwen3.8 27B', description: 'Small.', context_tokens: 262144, max_output_tokens: 65536,
+      id: MODEL, name: 'DeepSeek V4.1 Flash 1214', description: 'Small.', context_tokens: 262144, max_output_tokens: 65536,
       usd_per_million_input_tokens: 0.04, usd_per_million_output_tokens: 1.35, usd_per_answer: 0.003,
     }] });
     expect(new Headers(calls[0].init?.headers).has('authorization')).toBe(false);

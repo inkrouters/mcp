@@ -6,7 +6,8 @@ import type { Enclave } from './enclave.ts';
 import { accountView, answerDetails, modelView, receiptView } from './format.ts';
 import { VERSION } from './version.ts';
 
-const DEFAULT_MODEL = 'Qwen/Qwen3.8-27B-abliterated';
+/** Quick enough for clients that give up on a tool after a minute or two. */
+const DEFAULT_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated';
 const MAX_PROMPT_CHARS = 1_000_000;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
