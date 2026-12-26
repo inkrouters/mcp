@@ -1,6 +1,6 @@
 {
   "name": "inkrouter-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ask private, uncensored models on InkRouter from any MCP client. Prompts are encrypted on your machine.",
   "license": "MIT",
   "homepage": "https://inkrouter.app/docs#mcp",

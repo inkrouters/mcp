@@ -115,6 +115,55 @@ describe('ask', () => {
     const never = setup({ verifyResponse: vi.fn(async () => { throw late; }) });
     await expect(never.enclave.ask(request)).rejects.toThrow(/has not arrived.*withheld.*may still be charged/);
   });
+  it('gives up when a step hangs, and says whether the prompt was sent', async () => {
+    vi.useFakeTimers();
+    try {
+      const never = () => new Promise<never>(() => undefined);
+      const outcome = async (enclave: ReturnType<typeof setup>['enclave']) => {
+        const failure = enclave.ask(request).then(() => 'answered', (error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        return failure;
+      };
+      const evidence = setup();
+      evidence.verify.mockImplementation(never);
+      expect(await outcome(evidence.enclave)).toMatch(/Nothing was sent/);
+      expect(evidence.create).not.toHaveBeenCalled();
+
+      // Like the OpenAI client: an aborted request throws, and an aborted stream just ends.
+      const aborted = (signal: AbortSignal) => new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+      const silent = setup({ create: vi.fn(async (_body: never, { signal }: { signal: AbortSignal }) => { await aborted(signal); throw new Error('aborted'); }) });
+      expect(await outcome(silent.enclave)).toMatch(/stopped responding.*may still be charged.*get_balance/);
+
+      async function* stalls(signal: AbortSignal) {
+        yield chunk({ content: 'Hel' });
+        await aborted(signal);
+      }
+      const midway = setup({ create: vi.fn(async (_body: never, { signal }: { signal: AbortSignal }) => stalls(signal)) });
+      expect(await outcome(midway.enclave)).toMatch(/stopped responding.*may still be charged.*chatcmpl-1/);
+      expect(midway.create).toHaveBeenCalledTimes(1);
+
+      expect(await outcome(setup({ verifyResponse: vi.fn(never) }).enclave)).toMatch(/has not arrived.*withheld/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('does not cut off a long answer that keeps coming', async () => {
+    vi.useFakeTimers();
+    try {
+      async function* slow() {
+        for (let part = 0; part < 10; part += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 60_000));
+          yield chunk({ reasoning_content: 'hmm' });
+        }
+        yield* answer();
+      }
+      const asked = setup({ create: vi.fn(async () => slow()) }).enclave.ask(request);
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      expect((await asked).text).toBe('Hello');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('warns about a charge when the connection drops after sending', async () => {
     async function* broken() {
       yield chunk({ content: 'Hel' });

@@ -13,6 +13,10 @@ const SDK_CACHE_MS = 24 * 60 * 60_000;
 /** The gateway can take half a minute to collect a signature. */
 const SIGNATURE_WAITS_MS = [2_000, 4_000, 8_000, 16_000, 16_000];
 const EVIDENCE_WAITS_MS = [3_000, 10_000];
+const CHECK_TIMEOUT_MS = 90_000;
+/** Reasoning is streamed too, so a working model is never silent for this long. */
+const SILENCE_MS = 120_000;
+const SIGNATURE_TIMEOUT_MS = 40_000;
 
 
 export type Client = InferenceClient;
@@ -41,6 +45,18 @@ const isRetryable = (error: unknown) => error instanceof Error && 'retryable' in
 const pause = (ms: number, signal?: AbortSignal) => setTimeout(ms, undefined, { signal });
 
 type Wait = (ms: number, signal?: AbortSignal) => Promise<unknown>;
+
+class TimeoutError extends Error {
+  /** Read by isRetryable. */
+  readonly retryable = true;
+}
+
+/** The SDK has no time limits of its own. */
+function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = globalThis.setTimeout(() => reject(new TimeoutError(`No response within ${ms / 1000} seconds.`)), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 
 /** NVIDIA's evidence can be dated a few seconds ahead of this computer's clock. Nothing has been sent at this point. */
 async function verifyHardware(client: Client, model: string, wait: Wait) {
@@ -73,7 +89,7 @@ async function publishedSigners(model: string, fetcher: typeof fetch): Promise<S
  */
 async function check(model: string, openClient: () => Promise<Client>, fetcher: typeof fetch, wait: Wait): Promise<Checked> {
   const client = await openClient();
-  const verified = verifyHardware(client, model, wait).catch((error) => {
+  const verified = within(CHECK_TIMEOUT_MS, verifyHardware(client, model, wait)).catch((error) => {
     throw new Error(`The enclave could not be verified. Nothing was sent. ${error instanceof Error ? error.message : ''}`.trim(), { cause: error });
   });
   const [{ models }, published] = await Promise.all([verified, publishedSigners(model, fetcher)]);
@@ -85,12 +101,14 @@ async function check(model: string, openClient: () => Promise<Client>, fetcher: 
 }
 
 /** After this point the answer may be charged even if it never arrives, so an agent must not simply ask again. */
-const lostAnswer = (completionId: string, cause: unknown): Error =>
-  new Error(`The connection was lost after the prompt was sent, so the answer may still be charged. ${completionId
+const lostAnswer = (completionId: string, cause: unknown, silent = false): Error =>
+  new Error(`${silent ? 'InkRouter stopped responding' : 'The connection was lost'} after the prompt was sent, so the answer may still be charged. ${completionId
     ? `Check get_receipt for ${completionId} before you ask again.`
     : 'Check get_balance before you ask again.'}`, { cause });
 
 async function send(client: Client, { model, messages, maxOutputTokens, signal }: Question): Promise<Draft> {
+  const silence = new AbortController();
+  const timer = globalThis.setTimeout(() => silence.abort(), SILENCE_MS);
   let draft: Draft = { completionId: '', text: '', finishReason: null, inputTokens: null, outputTokens: null };
   try {
     const stream = await client.chat.completions.create(
@@ -98,9 +116,10 @@ async function send(client: Client, { model, messages, maxOutputTokens, signal }
         model, messages, stream: true, stream_options: { include_usage: true },
         ...(maxOutputTokens === undefined ? {} : { max_tokens: maxOutputTokens }),
       },
-      { signal },
+      { signal: AbortSignal.any([signal, silence.signal]) },
     );
     for await (const chunk of stream) {
+      timer.refresh();
       const choice = chunk.choices[0];
       draft = {
         completionId: draft.completionId || chunk.id,
@@ -113,8 +132,13 @@ async function send(client: Client, { model, messages, maxOutputTokens, signal }
   } catch (error) {
     // With a status, the gateway refused the request and says why. It did not charge for it.
     if (signal.aborted || (hasStatus(error) && !draft.completionId)) throw error;
-    throw lostAnswer(draft.completionId, error);
+    throw lostAnswer(draft.completionId, error, silence.signal.aborted);
+  } finally {
+    clearTimeout(timer);
   }
+  // An aborted stream ends without an error.
+  signal.throwIfAborted();
+  if (silence.signal.aborted) throw lostAnswer(draft.completionId, undefined, true);
   if (!draft.completionId) throw lostAnswer('', undefined);
   return draft;
 }
@@ -123,13 +147,13 @@ async function send(client: Client, { model, messages, maxOutputTokens, signal }
 async function fetchVerified(client: Client, completionId: string, signal: AbortSignal, wait: Wait) {
   for (const ms of SIGNATURE_WAITS_MS) {
     try {
-      return await client.verifyResponse(completionId);
+      return await within(SIGNATURE_TIMEOUT_MS, client.verifyResponse(completionId));
     } catch (error) {
       if (!isRetryable(error)) throw error;
       await wait(ms, signal);
     }
   }
-  return client.verifyResponse(completionId);
+  return within(SIGNATURE_TIMEOUT_MS, client.verifyResponse(completionId));
 }
 
 /** Throws unless a verified enclave signed the exact bytes sent and received. */
