@@ -29,7 +29,7 @@ Agents can read https://inkrouter.app/skill.md, which also explains how to buy a
 | Tool | What it does |
 | --- | --- |
 | `list_models` | Models, limits and prices. Works without a key. |
-| `ask` | Sends one encrypted prompt and returns the verified answer. Costs USDC. |
+| `ask` | Sends one encrypted prompt and returns the verified answer. Costs USDC. Set `search` to let the model search the web. |
 | `get_receipt` | What an answer cost, and whether it is settled on Ink. |
 | `get_balance` | What the key can spend now. |
 
@@ -44,6 +44,8 @@ Agents can read https://inkrouter.app/skill.md, which also explains how to buy a
 
 - The agent app you connect, and the model that runs it, can still read what you type and what `ask` returns.
 - InkRouter and NEAR AI see the model, timing, message size and token counts. InkRouter also sees your wallet and IP address.
+- With `search` on, Brave sees the search words the model writes, but not who asked. Emails, card numbers, private keys and API keys are removed
+  from the prompt first. Other personal details are not caught.
 - A request that is cancelled may still be charged.
 
 ## Develop

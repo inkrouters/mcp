@@ -14,6 +14,8 @@ const Model = z.object({
   output: z.number(),
   /** Micro-USDC per answer. */
   fee: z.number(),
+  /** Older sites do not send it. */
+  search: z.boolean().default(false),
 });
 const Models = z.object({ models: z.array(Model) });
 
