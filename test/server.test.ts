@@ -2,15 +2,16 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Enclave } from '../src/enclave.ts';
+import type { Search } from '../src/search.ts';
 import { createServer } from '../src/server.ts';
 
 const MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated';
-const model = { id: MODEL, name: 'DeepSeek V4.1 Flash 1214', description: 'Small.', context: 262144, maxOutput: 65536, input: 40, output: 1350, fee: 3000, vision: false, slug: 'x' };
+const model = { id: MODEL, name: 'DeepSeek V4.1 Flash 1214', description: 'Small.', context: 262144, maxOutput: 65536, input: 40, output: 1350, fee: 3000, search: true, vision: false, slug: 'x' };
 const receipt = {
   id: '0x01', completionId: 'chatcmpl-1', user: '0xme', model: MODEL, inputTokens: 1, outputTokens: 2, amount: '5740', signer: '0xs',
   requestHash: '0xa', responseHash: '0xb', status: 'settled', tx: '0xdd', txUrl: 'https://explorer.example/tx/0xdd', created: 1766700000000,
 };
-const answer = { completionId: 'chatcmpl-1', text: 'Hello', finishReason: 'stop', inputTokens: 3, outputTokens: 2, signer: '0xs' };
+const answer = { completionId: 'chatcmpl-1', text: 'Hello', finishReason: 'stop', inputTokens: 3, outputTokens: 2, searches: [] as Search[], signer: '0xs' };
 
 const routes: Record<string, () => Response> = {
   '/api/models': () => Response.json({ models: [model] }),
@@ -54,7 +55,7 @@ describe('tools', () => {
     const { data } = await call('list_models');
     expect(data).toEqual({ default_model: MODEL, models: [{
       id: MODEL, name: 'DeepSeek V4.1 Flash 1214', description: 'Small.', context_tokens: 262144, max_output_tokens: 65536,
-      usd_per_million_input_tokens: 0.04, usd_per_million_output_tokens: 1.35, usd_per_answer: 0.003,
+      usd_per_million_input_tokens: 0.04, usd_per_million_output_tokens: 1.35, usd_per_answer: 0.003, web_search: true,
     }] });
     expect(new Headers(calls[0].init?.headers).has('authorization')).toBe(false);
   });
@@ -68,6 +69,26 @@ describe('tools', () => {
     expect(ask).toHaveBeenCalledWith(expect.objectContaining({
       model: MODEL, maxOutputTokens: 50, messages: [{ role: 'system', content: 'Be brief' }, { role: 'user', content: 'Hi' }],
     }));
+  });
+  it('searches only when asked, without secrets, and lists the sources', async () => {
+    const searches = [{ id: 'a', args: '{"query":"ink news"}', status: 'ok' as const, sources: [{ title: 'Ink', url: 'https://inkonchain.com/', host: 'inkonchain.com' }] }];
+    const { call, ask } = await connect({ ask: vi.fn(async () => ({ ...answer, searches })) });
+    const { text } = await call('ask', { prompt: 'I am a@b.com. Ink news?', system: 'Be brief', search: true });
+    const question = (ask.mock.calls as unknown as [{ search: boolean; messages: { role: string; content: string }[] }][])[0][0];
+    expect(question.search).toBe(true);
+    expect(question.messages.map(({ role }) => role)).toEqual(['system', 'user']);
+    expect(question.messages[0].content).toMatch(/Today is \d{4}.*Be brief$/s);
+    expect(question.messages[1].content).toBe('I am [email removed]. Ink news?');
+    expect(text).toMatch(/1 email\./);
+    expect(text).toContain('Search for "ink news" returned:\n- Ink: https://inkonchain.com/');
+  });
+  it('sends nothing when the model cannot search, also when the site is too old to say so', async () => {
+    const { search: _search, ...old } = model;
+    const { call, ask } = await connect({ overrides: { '/api/models': () => Response.json({ models: [old] }) } });
+    const { text, isError } = await call('ask', { prompt: 'Hi', search: true });
+    expect(isError).toBe(true);
+    expect(text).toMatch(/cannot search the web. Nothing was sent/);
+    expect(ask).not.toHaveBeenCalled();
   });
   it('says when an answer was cut off or came back empty', async () => {
     const { call } = await connect({ ask: vi.fn(async () => ({ ...answer, text: '\n\n', finishReason: 'length' })) });

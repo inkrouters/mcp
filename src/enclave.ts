@@ -2,6 +2,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { InferenceClient } from '@nearai/inference-sdk';
 import * as z from 'zod/v4';
 import type { Config } from './config.ts';
+import { SEARCH_TOOL, applySearchDelta, type Search, type SearchDelta } from './search.ts';
 
 const NEAR_API = 'https://cloud-api.near.ai/v1';
 const REPORT_TIMEOUT_MS = 30_000;
@@ -21,11 +22,14 @@ const SIGNATURE_TIMEOUT_MS = 40_000;
 
 export type Client = InferenceClient;
 export type Message = { role: 'system' | 'user'; content: string };
-export type Question = { model: string; messages: Message[]; maxOutputTokens?: number; signal: AbortSignal; onProgress?: (message: string) => void };
+export type Question = { model: string; messages: Message[]; maxOutputTokens?: number; search?: boolean; signal: AbortSignal; onProgress?: (message: string) => void };
 export type Answer = {
-  completionId: string; text: string; finishReason: string | null; inputTokens: number | null; outputTokens: number | null; signer: string;
+  completionId: string; text: string; finishReason: string | null; inputTokens: number | null; outputTokens: number | null; searches: Search[]; signer: string;
 };
 type Draft = Omit<Answer, 'signer'>;
+type ChatTool = NonNullable<Parameters<Client['chat']['completions']['create']>[0]['tools']>[number];
+/** Not one of OpenAI's tools, so the SDK's types do not know it. */
+const searchTool = SEARCH_TOOL as unknown as ChatTool;
 
 const Report = z.object({ model_attestations: z.array(z.object({ signing_address: z.string() })) });
 
@@ -106,27 +110,31 @@ const lostAnswer = (completionId: string, cause: unknown, silent = false): Error
     ? `Check get_receipt for ${completionId} before you ask again.`
     : 'Check get_balance before you ask again.'}`, { cause });
 
-async function send(client: Client, { model, messages, maxOutputTokens, signal }: Question): Promise<Draft> {
+async function send(client: Client, { model, messages, maxOutputTokens, search, signal, onProgress }: Question): Promise<Draft> {
   const silence = new AbortController();
   const timer = globalThis.setTimeout(() => silence.abort(), SILENCE_MS);
-  let draft: Draft = { completionId: '', text: '', finishReason: null, inputTokens: null, outputTokens: null };
+  let draft: Draft = { completionId: '', text: '', finishReason: null, inputTokens: null, outputTokens: null, searches: [] };
   try {
     const stream = await client.chat.completions.create(
       {
         model, messages, stream: true, stream_options: { include_usage: true },
         ...(maxOutputTokens === undefined ? {} : { max_tokens: maxOutputTokens }),
+        ...(search ? { tools: [searchTool] } : {}),
       },
       { signal: AbortSignal.any([signal, silence.signal]) },
     );
     for await (const chunk of stream) {
       timer.refresh();
       const choice = chunk.choices[0];
+      const searches = applySearchDelta(draft.searches, (choice?.delta ?? {}) as SearchDelta);
+      if (searches.length > draft.searches.length) onProgress?.('Searching the web from inside the enclave');
       draft = {
         completionId: draft.completionId || chunk.id,
         text: draft.text + (choice?.delta?.content ?? ''),
         finishReason: choice?.finish_reason ?? draft.finishReason,
         inputTokens: chunk.usage?.prompt_tokens ?? draft.inputTokens,
         outputTokens: chunk.usage?.completion_tokens ?? draft.outputTokens,
+        searches,
       };
     }
   } catch (error) {

@@ -1,5 +1,7 @@
 import type { Account, Model, Receipt } from './api.ts';
 import type { Answer } from './enclave.ts';
+import type { Removed } from './redact.ts';
+import { searchQuery, type Search } from './search.ts';
 
 /** Exact, from millionths of a USDC. */
 export function usd(micro: string): string {
@@ -18,6 +20,7 @@ export const modelView = (model: Model) => ({
   usd_per_million_input_tokens: model.input / NANO_PER_TOKEN_TO_USD_PER_MILLION,
   usd_per_million_output_tokens: model.output / NANO_PER_TOKEN_TO_USD_PER_MILLION,
   usd_per_answer: model.fee / 1e6,
+  web_search: model.search,
 });
 
 export const accountView = (account: Account) => ({
@@ -50,6 +53,20 @@ export const receiptView = (receipt: Receipt) => ({
   transaction_url: receipt.txUrl,
   created: new Date(receipt.created).toISOString(),
 });
+
+const removedLine = (removed: Removed[]): string[] =>
+  (removed.length === 0 ? [] : [`Taken out before sending: ${removed.map(({ label, count }) => `${count} ${label}${count === 1 ? '' : 's'}`).join(', ')}.`]);
+
+function searchLines(search: Search): string[] {
+  const query = JSON.stringify(searchQuery(search));
+  if (search.status !== 'ok') return [`Search for ${query} failed.`];
+  if (search.sources.length === 0) return [`Search for ${query} found nothing.`];
+  return [`Search for ${query} returned:`, ...search.sources.map(({ title, url }) => `- ${title || url}: ${url}`)];
+}
+
+/** What left the enclave and what came back, so that the agent can check the answer. */
+export const searchDetails = (searches: Search[], removed: Removed[]): string =>
+  [...removedLine(removed), ...(searches.length === 0 ? ['The model did not search the web.'] : searches.flatMap(searchLines))].join('\n');
 
 export function answerDetails(answer: Answer, model: string): string {
   const tokens = answer.inputTokens === null ? '' : `, ${answer.inputTokens} input and ${answer.outputTokens} output tokens`;

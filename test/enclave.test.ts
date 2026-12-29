@@ -28,9 +28,26 @@ describe('ask', () => {
   it('returns an answer once its signature is verified', async () => {
     const { enclave, verifyResponse } = setup({ published: [SIGNER.toLowerCase()] });
     expect(await enclave.ask(request)).toEqual({
-      completionId: 'chatcmpl-1', text: 'Hello', finishReason: 'stop', inputTokens: 3, outputTokens: 2, signer: SIGNER,
+      completionId: 'chatcmpl-1', text: 'Hello', finishReason: 'stop', inputTokens: 3, outputTokens: 2, searches: [], signer: SIGNER,
     });
     expect(verifyResponse).toHaveBeenCalledWith('chatcmpl-1');
+  });
+  it('sends the search tool only when asked, and collects the sources', async () => {
+    async function* searched() {
+      yield chunk({ tool_calls: [{ index: 0, id: 'a', function: { arguments: '{"query":"ink"}' } }] });
+      yield chunk({ nearai_tool_result: { tool_call_id: 'a', status: 'ok', output: '[1] Ink\nhttps://inkonchain.com/\nText' } });
+      yield* answer();
+    }
+    const create = vi.fn(async (_body: { tools?: object[] }) => searched());
+    const onProgress = vi.fn();
+    const { searches, text } = await setup({ create }).enclave.ask({ ...request, search: true, onProgress });
+    expect(text).toBe('Hello');
+    expect(searches).toMatchObject([{ status: 'ok', sources: [{ url: 'https://inkonchain.com/' }] }]);
+    expect(create.mock.calls[0][0].tools).toEqual([{ type: 'web_context_search', count: 8 }]);
+    expect(onProgress).toHaveBeenCalledWith(expect.stringMatching(/Searching the web/));
+    const plain = setup({ create: vi.fn(async () => answer()) });
+    await plain.enclave.ask(request);
+    expect((vi.mocked(plain.create).mock.calls as unknown as [object][])[0][0]).not.toHaveProperty('tools');
   });
   it('sends nothing if NEAR AI does not publish the same key', async () => {
     const { enclave, create } = setup({ published: [OTHER] });
